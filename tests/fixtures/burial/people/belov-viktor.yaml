@@ -1,11 +1,11 @@
-name: Александр
-surname: Буруков
+name: Виктор
+surname: Белов
 sex: M
 birth:
-  date: 1947-09-22
+  date: 1941-03-15
   place: Москва, Россия
 death:
-  date: 2023-08-28
+  date: 2016-11-02
   place: Москва, Россия
   age: 75
   cause: Stroke
