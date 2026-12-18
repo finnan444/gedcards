@@ -25,30 +25,47 @@ GEDCOM 5.5.1 has no standard place for, are decided once by the compiler.
   in the header.
 - **Small.** One direct dependency (`serde_norway`), 14 crates in a release build.
 
-One card in:
+Two cards in — a son names his father by file name:
 
 ```yaml
-# people/sidorova-maria.yaml
-name: Мария
-patronymic: Петровна
-surname: Сидорова
-married_surname: Иванова
-sex: F
-birth:
-  date: ~1925
+# people/ivanov-pyotr.yaml
+name: Пётр
+surname: Иванов
+sex: M
 ```
 
-`gedc build`, and that person in `family.ged`:
+```yaml
+# people/ivanov-ivan.yaml
+name: Иван
+patronymic: Петрович
+surname: Иванов
+sex: M
+birth:
+  date: ~1925
+father: ivanov-pyotr
+```
+
+`gedc build`, and `family.ged` gets the people, the family the compiler derived, and
+every `@…@` reference wired up (header and trailer omitted):
 
 ```
 0 @I1@ INDI
-1 NAME Мария Петровна /Сидорова/
-2 GIVN Мария Петровна
-2 SURN Сидорова
-2 _MARNM Иванова
-1 SEX F
+1 NAME Иван Петрович /Иванов/
+2 GIVN Иван Петрович
+2 SURN Иванов
+1 SEX M
 1 BIRT
 2 DATE ABT 1925
+1 FAMC @F1@
+0 @I2@ INDI
+1 NAME Пётр /Иванов/
+2 GIVN Пётр
+2 SURN Иванов
+1 SEX M
+1 FAMS @F1@
+0 @F1@ FAM
+1 HUSB @I2@
+1 CHIL @I1@
 ```
 
 > **Status: early.** A card carries a full name, a sex, birth, death, burial and
@@ -110,6 +127,10 @@ instead of steps 4–5.
 submitter: Иван Иванов
 language: Russian
 ```
+
+Both keys are required, and any other key fails the build. `submitter` is you, the
+tree's owner; `language` is a GEDCOM language name such as `Russian` or `English`,
+copied into the header's `1 LANG` as written.
 
 **5. Write one card per person in `people/`.** `gedc new` starts one, creating `people/`
 if it is not there yet and printing the path it wrote:
