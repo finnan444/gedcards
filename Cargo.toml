@@ -2,6 +2,7 @@
 name = "gedcards"
 version = "0.2.5"
 edition = "2024"
+rust-version = "1.88"
 description = "Compile per-person YAML cards into a GEDCOM 5.5.1 file"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/finnan444/gedcards"
