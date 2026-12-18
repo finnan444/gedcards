@@ -4,12 +4,8 @@ Write one small YAML file per person, keep the folder in git, and compile it int
 a [GEDCOM 5.5.1](https://gedcom.io/specifications/ged551.pdf) file that genealogy
 software imports. You never touch `.ged` syntax: no `@I42@` cross references to keep
 straight, no encoding roulette, and a diff that shows a person changing rather than
-a line number moving.
-
-It is built for Slavic names in particular. A patronymic is its own field on the card,
-and a married surname is emitted so the maiden name still displays after import — two
-things GEDCOM 5.5.1 has no standard place for, and which this compiler decides once so
-you don't have to.
+a line number moving. Built for Slavic names: patronymics and married surnames, which
+GEDCOM 5.5.1 has no standard place for, are decided once by the compiler.
 
 - **Cards are the source of truth.** The `.ged` is a derived artifact: never edited by
   hand, safe to delete and rebuild.
@@ -17,17 +13,17 @@ you don't have to.
   given name on the way out; `married_surname` becomes `_MARNM`, the extension
   MyHeritage reads for a surname taken at marriage.
 - **Deterministic.** Byte-for-byte identical output for the same input, so a rebuild
-  produces no spurious diff. A golden test compiles the same cards in shuffled order
-  and asserts the bytes match.
+  produces no spurious diff. Golden tests compile the same cards in reverse order and
+  assert the bytes match.
 - **Every error in one run.** All problems are reported together, so you fix a batch
   instead of one per rebuild — and when anything is wrong, nothing is written.
 - **Typos get a suggestion.** An unknown `father: ivanof-pyotr` answers with
   `did you mean ivanov-pyotr?`.
+- **Imports an existing tree.** `gedc import` turns a GEDCOM 5.5.1 export into cards,
+  so you don't retype anyone.
 - **UTF-8 throughout.** Cyrillic goes in and comes out unchanged, with `1 CHAR UTF-8`
   in the header.
-- **Small.** One direct dependency (`serde_norway`), 14 crates in a release build. The
-  JSON Schema validator the tests check the schema with is a dev-dependency: it is built
-  by `just test`, never by `cargo install`.
+- **Small.** One direct dependency (`serde_norway`), 14 crates in a release build.
 
 One card in:
 
@@ -55,9 +51,10 @@ birth:
 2 DATE ABT 1925
 ```
 
-> **Status: early.** A card carries a full name, a sex, birth, death and religious
-> events, and its relationships; the compiler emits `INDI` and `FAM` records — enough for a tree
-> a viewer can draw. The output is written to the 5.5.1 spec, but it has not yet been
+> **Status: early.** A card carries a full name, a sex, birth, death, burial and
+> religious events, a note, and its relationships; the compiler emits `INDI` and `FAM`
+> records — enough for a tree a viewer can draw. Sources, occupations and media are not
+> supported yet. The output is written to the 5.5.1 spec, but it has not yet been
 > round-tripped through a real genealogy service, so treat import compatibility as
 > untested rather than promised.
 
@@ -69,6 +66,7 @@ birth:
 - [Names](#names)
 - [Dates and events](#dates-and-events)
 - [Relationships](#relationships)
+- [Notes](#notes)
 - [Ids](#ids)
 - [Importing an existing tree](#importing-an-existing-tree)
 - [Errors](#errors)
@@ -81,24 +79,30 @@ birth:
 
 ## Getting started
 
-**1. Install Rust** (1.85 or newer — the crate uses edition 2024), if you don't have it:
+**1. Install Rust** (1.88 or newer), if you don't have it:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
 ```
 
 **2. Install the `gedc` binary:**
 
 ```bash
-cargo install --git https://github.com/finnan444/gedcards
+cargo install --locked --git https://github.com/finnan444/gedcards
 ```
 
-**3. Make a directory for your tree:**
+**3. Make a git repository for your tree:**
 
 ```bash
 mkdir my-tree
 cd my-tree
+git init
+echo family.ged > .gitignore
 ```
+
+Already have a `.ged` export? Run [`gedc import`](#importing-an-existing-tree) here
+instead of steps 4–5.
 
 **4. Write `tree.yaml`** — it holds what goes into the GEDCOM header:
 
@@ -115,9 +119,8 @@ gedc new ivanov-ivan
 ```
 
 The file name without its extension is that person's [id](#ids), so
-`people/ivanov-ivan.yaml` is the person `ivanov-ivan`. The card arrives with its fields
-already in it — the three required ones empty, the common optional ones commented out,
-a menu rather than something to delete:
+`people/ivanov-ivan.yaml` is the person `ivanov-ivan`. The three required fields are
+empty, the common optional ones commented out:
 
 ```yaml
 name:
@@ -139,13 +142,10 @@ sex:
 #   place:
 ```
 
-Fill in `name`, `surname` and `sex` (`M` or `F`) — until you do, a build is an error
-naming each empty field (`name: required field is missing`), which is the point: a stub
-is a draft, and the compiler says what is left to do. The fields that are not on the
-menu — `burial`, the [religious events](#religion-and-religious-events),
-[`note`](#notes) — are the rest of this README, and a card takes them just as well.
-An id that is not a slug is refused before any file is written, and an existing card is
-never overwritten.
+Fill in `name`, `surname` and `sex` (`M` or `F`); until you do, a build names each empty
+field (`name: required field is missing`). The other fields — `burial`, the
+[religious events](#religion-and-religious-events), [`note`](#notes) — are described
+below. An existing card is never overwritten.
 
 **6. Build:**
 
@@ -158,8 +158,9 @@ Your directory now looks like this:
 
 ```
 my-tree/
+  .gitignore
   tree.yaml
-  family.ged      <- generated; add it to .gitignore
+  family.ged      <- generated, ignored by git
   people/
     ivanov-ivan.yaml
 ```
@@ -192,8 +193,10 @@ the extension MyHeritage uses, which is what makes maiden names display correctl
 import. It is the surname taken at marriage, and a [divorce](#relationships) leaves it
 alone: whether the name was kept afterwards is not something the card says either way.
 
-`surname` may be left out when only the married name is known — a woman a tree
-remembers by the name she took at marriage, whose birth surname was never learned:
+`surname` may be left out when only the married name is known; a card needs at least
+one of the two. The married surname is then emitted as the name itself, tagged
+`2 TYPE married`, so `gedc import` reads it back as `married_surname`
+([ADR 0004](docs/adr/0004-a-married-surname-without-a-birth-one.md)):
 
 ```yaml
 name: Мария
@@ -201,31 +204,20 @@ married_surname: Иванова
 sex: F
 ```
 
-A card carries at least one of the two; with neither, `surname: required field is
-missing` is the answer. `married_surname` then has nothing to contrast with, so it is
-the name emitted — `SURN` and the `NAME` line both — and no `_MARNM` is written. The
-name is tagged `2 TYPE married`, GEDCOM's own way of saying this name was taken at
-marriage rather than given at birth, which is also what lets `gedc import` read it
-back into `married_surname` instead of mistaking it for a birth surname:
-
 ```
 1 NAME Мария /Иванова/
 2 TYPE married
 2 GIVN Мария
 2 SURN Иванова
-1 SEX F
 ```
-
-Why the type rather than a `_MARNM` standing on its own is in
-[ADR 0004](docs/adr/0004-a-married-surname-without-a-birth-one.md).
 
 ---
 
 ## Dates and events
 
 `birth`, `death` and `burial` are blocks carrying a `date`, a `place`, or both.
-Any of them may also carry `coords` — a pin on the place — and a `note`, and a
-`death` an `age` at death and a `cause`:
+Any of them may also carry `coords` — a pin on the place — a `note`, an `age` and a
+`cause`; the last two read most naturally on a death:
 
 ```yaml
 name: Пётр
@@ -245,18 +237,12 @@ burial:
   note: участок 42, у главной аллеи слева
 ```
 
-`age` and `cause` are GEDCOM's event details (`2 AGE`, `2 CAUS`); they read
-naturally on a death, and a death carrying only them, with no date or place,
-compiles to `1 DEAT Y` with the details beneath. A `burial` is the same event
-block as `birth` and `death`, emitted as `BURI`.
-
-`coords` are a latitude and longitude in decimal degrees, `latitude, longitude`,
-each optionally negative for the southern or western hemisphere. They compile to
-GEDCOM's `3 MAP` under the place, with `4 LATI` and `4 LONG` spelled the way the
-standard wants — a hemisphere letter and the degrees, `N55.7314` / `E37.9256`.
-Because `MAP` nests inside `PLAC`, coordinates need a `place` to sit under; a pin
-on its own is a compile error. A `note` is the free line for what no field holds —
-how to find a grave, say — emitted as `2 NOTE`.
+- `age` and `cause` become `2 AGE` and `2 CAUS`. An event with only them, no date or
+  place, compiles to a bare `Y` line such as `1 DEAT Y`.
+- `coords` are `latitude, longitude` in decimal degrees, negative for south or west.
+  They compile to `3 MAP` with `4 LATI N55.7314` / `4 LONG E37.9256` under the place,
+  so they **need a `place`**; a pin on its own is a compile error.
+- `note` is a free line, emitted as `2 NOTE`.
 
 A date is written as an ISO subset, optionally prefixed with an imprecision marker:
 
@@ -299,21 +285,13 @@ first_communion:
 religion: Православие
 ```
 
-**`christening` or `baptism`?** Both are a baptism, and GEDCOM's own line between
-them is soft — 7.0 defines `BAPM` with a "see also `CHR`". The standard splits them
-by who was baptized: `CHR` is "the religious event of baptizing and/or naming a
-**child**", `BAPM` one "performed in infancy **or later**". So a child baptized days
-after birth — the usual case, and the one a viewer labels "Christening" — is
-`christening`; reach for `baptism` when it happened in adulthood or at an age the
-record does not give. `baptism` also earns its place on the way in: a `BAPM` in
-somebody else's file has a field to land in rather than stopping the import.
-
-These are the ordinary religious events, not the LDS ordinances (`BAPL`/`CONL`),
-which mean something else and carry a temple code — see
-[the spec notes](docs/research/gedcom-religion-baptism-godparents.md). They emit in
-the order GEDCOM groups them, which is why the rites straddle the death and burial
-in the file rather than following birth. `religion` is free text; GEDCOM does not
-enumerate denominations.
+**`christening` or `baptism`?** A child baptized soon after birth — the usual case —
+is `christening` (`CHR`). Use `baptism` (`BAPM`) for an adult, or when the record does
+not give the age. These are the ordinary religious events, not the LDS ordinances
+(`BAPL`/`CONL`); the GEDCOM definitions behind the split are in
+[the spec notes](docs/research/gedcom-religion-baptism-godparents.md). In the file
+`CHR` follows the birth, while `BAPM`, `CONF` and `FCOM` come after the death and burial:
+that is the order GEDCOM groups events in.
 
 ---
 
@@ -338,7 +316,8 @@ marriage:
 Children naming the same pair land in the same family and get `FAMC`, the parents get
 `FAMS`, and a declared marriage becomes `MARR` with whatever date and place it carried.
 **Remarriages need no special handling:** another pairing is another pair, and so
-another `FAM`.
+another `FAM`. A card carries one `marriage`, so a second marriage goes on the other
+spouse's card.
 
 Either parent may be left out — a child with only a known mother yields a family with
 one spouse. A `marriage` carrying neither date nor place is still worth writing: it is
@@ -355,16 +334,15 @@ marriage:
     date: 1981-04
 ```
 
-That becomes `1 DIV` right after the `MARR`, with whatever date and place it carried —
-both optional, like the marriage's own. A bare `divorce:` says the marriage ended without
-saying when, and compiles to `1 DIV Y`. It nests rather than sitting beside the marriage
-so that with several marriages there is no question which one ended: the one the block is
-written in.
+That becomes `1 DIV` right after the `MARR`, with whatever date and place it carried,
+both optional. A bare `divorce:` — ended, date unknown — compiles to `1 DIV Y`. It nests
+inside the marriage so that with several marriages it is clear which one ended.
 
 Children come out in birth order, the ones with no birth date last.
 
 The marriage goes on exactly one of the two cards; declaring it on both is a compile
-error. So is naming an id no card has.
+error. So is naming an id no card has, a `father` who is not `M`, a `mother` who is not
+`F`, or a spouse of the same sex.
 
 ---
 
@@ -380,9 +358,8 @@ sex: F
 note: Любимая бабушка, всегда звали бабушкой Шурой — жили с мамой в коммуналке, вкусно готовила
 ```
 
-It is one free line, emitted as the individual's own `1 NOTE`. It is not an event's
-[`note`](#dates-and-events): that one hangs on a date or a place — how to find a grave,
-say — while this one is the whole person's, and hangs on nothing.
+It is one free line, emitted as the individual's `1 NOTE` — unlike an
+[event's `note`](#dates-and-events), which belongs to that event.
 
 ---
 
@@ -391,11 +368,10 @@ say — while this one is the whole person's, and hangs on nothing.
 An id is the card's file name without the extension, and it is what `father`, `mother`
 and `spouse` reference. Use a latin transliteration, surname first — `ivanov-ivan`, and
 for namesakes a birth-year suffix, `ivanov-pyotr-1947`. Lowercase latin letters, digits
-and single inner hyphens only. The surname leads so that `people/` sorts into families
-rather than scattering by given name — the same order `gedc import` derives. Lead with
-the surname at birth; for a card that carries only a [`married_surname`](#names), lead
-with that, since it is the only surname there is. `gedc new` checks the shape before it
-writes anything, so a bad id is an error rather than a file to rename.
+and single inner hyphens only. The surname at birth leads so that `people/` sorts into
+families — the same order `gedc import` derives; a card with only a
+[`married_surname`](#names) leads with that. `gedc new` refuses a bad id before writing
+anything.
 
 ---
 
@@ -410,9 +386,8 @@ mkdir my-tree && cd my-tree
 gedc import ~/Downloads/my-heritage-export.ged
 ```
 
-`tree.yaml` records a submitter — the tree's owner — and an export often carries none,
-since that is you rather than anyone in the file. Name yourself with `--submitter`, and
-it fills in (or overrides) what the file left out:
+`tree.yaml` needs a submitter — the tree's owner, you — and an export often carries
+none. `--submitter` fills it in, or overrides the file's:
 
 ```bash
 gedc import --submitter "Пётр Рыковский" ~/Downloads/my-heritage-export.ged
@@ -424,27 +399,31 @@ with a birth-year suffix for namesakes (`ivanov-pyotr-1947`), or a numeric one w
 the year is unknown or shared. The scheme, and why it is not GOST or ICAO, is in
 [ADR 0003](docs/adr/0003-import-transliteration-and-id-derivation.md).
 
-> **Import reads back what a card can hold, and names the rest.** It reads the name
-> (`NAME` with `GIVN`, `SURN`, `_MARNM`, and a `TYPE married` that makes the `SURN` a
-> [`married_surname`](#names)) and `SEX`; the `BIRT`, `DEAT` and `BURI`
-> events with their dates, places, coordinates, notes, ages and causes; a `NOTE` on the
-> person as the card's own [`note`](#notes); and the `FAM`
-> records — a family's
-> `HUSB` and `WIFE` become the `father` and `mother` on each child's card, and its
-> `MARR`/`DIV` become a `marriage` block on one spouse's. A tag with no card field yet
-> (a name piece like `NPFX`, a `SOUR` citation, an `OCCU`) is not dropped silently — it
-> would be lost on the next build — but named, so import writes nothing rather than
-> less than the file held. A tool's own bookkeeping is the exception: a vendor's `_UID`,
-> `_UPD` and `RIN` record keys are not facts about a person, so they are dropped in
-> silence like the header metadata (see
-> [ADR 0003](docs/adr/0003-import-transliteration-and-id-derivation.md)). A patronymic
-> is a casualty of a different partiality: `GIVN` fuses it into the given name with no
-> way to split it back out, so it stays in `name` rather than being guessed at (see
-> [ADR 0002](docs/adr/0002-patronymic-joins-the-given-name.md)). A submitter name the
-> file does not carry is named too: `tree.yaml` needs one, and import will not invent it.
+> **Import reads back what a card can hold, and names the rest.** If the file has
+> anything a card cannot hold, import lists it and writes nothing — otherwise the next
+> build would quietly lose it.
 
-Import refuses to run where a `tree.yaml` already sits, rather than write over cards
-it did not author.
+**Read into cards:**
+
+- the name — `NAME` with `GIVN`, `SURN`, `_MARNM`, and `TYPE married` for a
+  [`married_surname`](#names) — and `SEX`;
+- `BIRT`, `DEAT`, `BURI` and the religious events `CHR`, `BAPM`, `CONF`, `FCOM`, with
+  their dates, places, coordinates, notes, ages and causes; `RELI`;
+- a `NOTE` on the person, as the card's [`note`](#notes);
+- `FAM` records: `HUSB` and `WIFE` become each child's `father` and `mother`, and
+  `MARR`/`DIV` a `marriage` block on one spouse's card.
+
+**Named as an error, nothing written:** any tag with no card field yet — a name piece
+like `NPFX`, a `SOUR` citation, an `OCCU` — a missing submitter, and a header without
+`LANG`.
+
+**Dropped silently:** header metadata, `RIN`, and every `_`-prefixed vendor tag other
+than `_MARNM` (`_UID`, `_UPD` and the like) — record keys, not facts about a person
+([ADR 0003](docs/adr/0003-import-transliteration-and-id-derivation.md)).
+
+A patronymic comes back inside `name`: `GIVN` fuses it into the given name with no way
+to split it out reliably ([ADR 0002](docs/adr/0002-patronymic-joins-the-given-name.md)).
+Import refuses to run where a `tree.yaml` already exists.
 
 ---
 
@@ -473,6 +452,7 @@ current tree, with the ids baked into it — `father` lists the men, `mother` th
 `marriage.spouse` everybody:
 
 ```bash
+mkdir -p .vscode
 gedc schema > .vscode/people.schema.json
 ```
 
@@ -492,16 +472,14 @@ Typing `father:` now offers the ids there are, and a mistyped one, an unknown ke
 `sex` that is neither `M` nor `F` or a date the compiler would refuse gets a squiggle
 where you typed it — rather than at the next build.
 
-> **The schema goes stale when you add a person.** JSON Schema cannot read the card
-> directory, which is why the ids have to be written into it; regenerate it when the
-> cast changes. The output is deterministic, so regenerating without a change produces
-> no diff.
+> **Regenerate the schema after adding or removing a card.** The ids are baked into it;
+> the output is deterministic, so regenerating without a change produces no diff.
 
 ---
 
 ## Library
 
-The CLI is a thin wrapper over three seams, each taking text and returning text —
+The CLI is a thin wrapper over four seams, each taking text and returning text —
 no filesystem involved, which is also how the tests drive them:
 
 ```rust
@@ -527,6 +505,8 @@ match compile(config, &cards) {
 `gedc schema` prints out. `gedcards::new_card(id)` is the third: an id in, the text of a
 new card out — or the diagnostic saying the id is not a slug, the one `compile` would
 report once the file existed. Writing it is the caller's business.
+`gedcards::import(ged, submitter)` is the fourth: GEDCOM text in, the `tree.yaml` text
+and the cards out.
 
 ---
 
@@ -536,7 +516,7 @@ report once the file existed. Writing it is the caller's business.
 just          # list recipes
 just build    # build the binary
 just test     # run the test suite (95 tests)
-just lint     # rustfmt + clippy
+just lint     # rustfmt, clippy, cargo sort, machete, deny
 just check    # lint + test
 ```
 
